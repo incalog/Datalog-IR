@@ -79,7 +79,7 @@ class IRTypeAbstractInterpreter(
 
   // Define a combine for TypeValues according to the lattice given above.
   given JoinTV: Join[Value] with {
-    private def join(v1: Value, v2: Value): Value = (v2, v2) match
+    private def join(v1: Value, v2: Value): Value = (v1, v2) match
       case (TypeValue(ty1), TypeValue(ty2)) if ty1 == ty2 => v1
       case _ => Value.Top
 
