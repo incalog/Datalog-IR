@@ -17,7 +17,7 @@ trait BaseGenericDemandInterpreter[V, B, RV,  ExcV, J[_] <: MayJoin[?]] extends 
   given Finite[DemandPrefix] with {}
 
   case class DemandPattern(relation: ir.Relation, adornment: Adornment):
-    override def toString: String = s"${relation.name}_${adornment}"
+    override def toString: String = s"${relation.name}_$adornment"
   given Finite[DemandPattern] with {}
 
   trait DemandEffect extends Effect:
@@ -48,10 +48,10 @@ trait BaseGenericDemandInterpreter[V, B, RV,  ExcV, J[_] <: MayJoin[?]] extends 
           val boundArgs =
             adornment.as.filter(_ == b)
               .indices
-              .map { i => f"$patternName%s_${adornment}#$i" }
+              .map { i => f"$patternName%s_$adornment#$i" }
               .mkString(",")
 
-          val head = f"$patternName%s_${adornment}($boundArgs)"
+          val head = f"$patternName%s_$adornment($boundArgs)"
           val body =
             demandPrefix.set
               .map(_.atoms)
@@ -147,8 +147,8 @@ trait BaseGenericDemandInterpreter[V, B, RV,  ExcV, J[_] <: MayJoin[?]] extends 
   private def getAdornments(args: Seq[Arg]) = {
     val adorn: Adornment = Adornment(args.map {
       //            case AggregateColumnArg(t) => ???
-      case TermArg(t) if (t.vars.forall((v: Var) =>
-        relationOps.hasColumn(supplementaryTable.getTable, v.name))) => Adorn.b
+      case TermArg(t) if t.vars.forall((v: Var) =>
+        relationOps.hasColumn(supplementaryTable.getTable, v.name)) => Adorn.b
       case WildcardArg() => Adorn.f
       case _ => Adorn.f
     })
