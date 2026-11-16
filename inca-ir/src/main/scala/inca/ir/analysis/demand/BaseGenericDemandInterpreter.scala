@@ -1,7 +1,6 @@
 package inca.ir.analysis.demand
 
 import inca.ir
-import inca.ir.analysis.RelationOps
 import inca.ir.analysis.base.interpreter.Adorn.b
 import inca.ir.{Arg, Atom, Body, Call, Name, Param, Ref, Relation, RelationBase, TermArg, Var, WildcardArg, name2string}
 import inca.ir.analysis.base.interpreter.{Adorn, Adornment, BaseGenericInterpreter, FixIn}
@@ -21,15 +20,24 @@ trait BaseGenericDemandInterpreter[V, B, RV,  ExcV, J[_] <: MayJoin[?]] extends 
     override def toString: String = s"${relation.name}_${adornment}"
   given Finite[DemandPattern] with {}
 
-
   trait DemandEffect extends Effect:
     override type State = Map[DemandPattern, Powerset[DemandPrefix]]
     var state: State
     var currentPrefix: DemandPrefix
-    var currentPattern: Option[DemandPattern]
 
-    override def setState(st: Map[DemandPattern, Powerset[DemandPrefix]]): Unit =
-      state = st
+    def scoped[A](f: => A): A = {
+      val snapshot = currentPrefix
+      try {
+        val a = f
+        a
+      } finally {
+        currentPrefix = snapshot
+      }
+    }
+
+    override def setState(st: Map[DemandPattern, Powerset[DemandPrefix]]): Unit = state = st
+
+    override def getState: Map[DemandPattern, Powerset[DemandPrefix]] = state
 
     override def toString: String =
       state
@@ -38,7 +46,7 @@ trait BaseGenericDemandInterpreter[V, B, RV,  ExcV, J[_] <: MayJoin[?]] extends 
           val adornment = demandPattern.adornment
 
           val boundArgs =
-            adornment.as.filter(_== b)
+            adornment.as.filter(_ == b)
               .indices
               .map { i => f"$patternName%s_${adornment}#$i" }
               .mkString(",")
@@ -54,52 +62,7 @@ trait BaseGenericDemandInterpreter[V, B, RV,  ExcV, J[_] <: MayJoin[?]] extends 
         .toSeq
         .mkString("\n")
 
-    override def getState: Map[DemandPattern, Powerset[DemandPrefix]] = state
-
     override def setBottom: Unit = state = Map()
-
-    def enterRelation(rel: ir.Relation, adorn: Adornment): Unit = {
-      val pattern = DemandPattern(rel, adorn)
-      currentPattern = Some(pattern)
-    }
-
-    def enterBody(): Unit =
-      currentPrefix = DemandPrefix(Seq())
-
-    def finishedAtom(a: ir.Atom): Unit =
-      currentPrefix = currentPrefix.appended(a)
-
-    def beforeEvalCall( rel: ir.Relation, adornment: Adornment, args: Seq[Arg]): Unit = {
-
-
-      val boundArgs = args.zip(adornment.as).filter(_._2 == b).map(_._1)
-      //todo check if this is really just one var
-      val boundArgVars: Seq[Var] = boundArgs.map(_.vars.head)
-      //todo: clean this up
-      val demandPatternString: String = DemandPattern(rel, adornment).toString
-      val inputRelationVars: Seq[Var] = boundArgs.indices.map((i: Int) => Var(Name(s"$demandPatternString#$i")))
-
-
-      val demandPrefix = makeDemandPrefix(boundArgVars, inputRelationVars)
-      val demandPattern : DemandPattern = DemandPattern(rel, adornment)
-      join(state, Map(demandPattern -> Powerset(demandPrefix))) match {
-        case MaybeChanged.Changed(a) => state = a
-        case MaybeChanged.Unchanged(a) => //nothing
-      }
-    }
-
-
-    private def makeDemandPrefix(oldArgs : Seq[Var], newArgs: Seq[Var]): DemandPrefix =
-      val pattern = currentPattern.get
-      val callerInputName = ir.Name( s"input_${pattern.adornment}_${pattern.relation.name}")
-      val boundIndices = pattern.adornment.as.zipWithIndex.filter(_._1 == b).map(_._2)
-      val callerInputArgs = boundIndices.map(pattern.relation.params).map{(param: Param) => TermArg(ir.Var(param.name))}
-      val callerInputRelation = ir.Call(callerInputName, callerInputArgs)
-
-//      val z = x.map(_.vars).zip(y.map(_.vars)).map(())
-      val atms: Seq[Atom] = oldArgs.zip(newArgs).map((v1: Var, v2: Var) => ir.Eq(v1, v2))
-      DemandPrefix(atms ++ (callerInputRelation +: currentPrefix.atoms))
-
 
     override def join: Join[State] = (left: State, right: State) =>
       val merged = right.foldLeft(left) {
@@ -112,6 +75,36 @@ trait BaseGenericDemandInterpreter[V, B, RV,  ExcV, J[_] <: MayJoin[?]] extends 
       sturdy.values.MaybeChanged(merged, left)
 
     override def widen: Widen[State] = (v1: State, v2: State) => join(v1, v2)
+
+    def enterRelation(rel: ir.Relation, adorn: Adornment): Unit = {
+      val pattern = DemandPattern(rel, adorn)
+      val callerInputName = ir.Name( s"input_${pattern.adornment}_${pattern.relation.name}")
+      val boundIndices = pattern.adornment.as.zipWithIndex.filter(_._1 == b).map(_._2)
+      val callerInputArgs = boundIndices.map(pattern.relation.params).map{(param: Param) => TermArg(ir.Var(param.name))}
+      val callerInputRelation = ir.Call(callerInputName, callerInputArgs)
+      currentPrefix = DemandPrefix(Seq(callerInputRelation))
+    }
+
+    def finishedAtom(a: ir.Atom): Unit =
+      currentPrefix = currentPrefix.appended(a)
+
+    def beforeEvalCall( rel: ir.Relation, adornment: Adornment, args: Seq[Arg]): Unit = {
+      val demandPrefix = makeDemandPrefix(rel, adornment, args)
+      val demandPattern : DemandPattern = DemandPattern(rel, adornment)
+      join(state, Map(demandPattern -> Powerset(demandPrefix))) match {
+        case MaybeChanged.Changed(a) => state = a
+        case MaybeChanged.Unchanged(a) => //nothing
+      }
+    }
+
+    private def makeDemandPrefix(rel: ir.Relation, adornment: Adornment, args: Seq[Arg]): DemandPrefix =
+      val demandPatternString: String = DemandPattern(rel, adornment).toString
+      val boundArgs = args.zip(adornment.as).filter(_._2 == b).map(_._1)
+      //todo check if this is really just one var
+      val boundArgVars: Seq[Var] = boundArgs.map(_.vars.head)
+      val inputRelationVars: Seq[Var] = boundArgs.indices.map((i: Int) => Var(Name(s"$demandPatternString#$i")))
+      val argEqAtms: Seq[Atom] = inputRelationVars.zip(boundArgVars).map((v1: Var, v2: Var) => ir.Eq(v1, v2))
+      DemandPrefix(argEqAtms ++ currentPrefix.atoms)
 
   var demandEffect: DemandEffect
 
@@ -134,6 +127,15 @@ trait BaseGenericDemandInterpreter[V, B, RV,  ExcV, J[_] <: MayJoin[?]] extends 
     demandEffect.finishedAtom(at)
   }
 
+  override def evalBodyOpen(b: Body, paramNames: Seq[String])(using rec: Fixed): (RV, RV) = demandEffect.scoped {
+    super.evalBodyOpen(b, paramNames)
+  }
+
+  override def evalRelationOpen(r: Relation, adorn: Adornment)(using Fixed): RV = demandEffect.scoped{
+    demandEffect.enterRelation(r, adorn)
+    super.evalRelationOpen(r, adorn)
+  }
+
   private def getRelation(ref: Ref[? <: RelationBase]) = {
     ref.target match
       case Some(r: Relation) =>
@@ -151,20 +153,5 @@ trait BaseGenericDemandInterpreter[V, B, RV,  ExcV, J[_] <: MayJoin[?]] extends 
       case _ => Adorn.f
     })
     adorn
-  }
-
-  override def evalBodyOpen(b: Body, paramNames: Seq[String])(using rec: Fixed): (RV, RV) = {
-    demandEffect.enterBody()
-    super.evalBodyOpen(b, paramNames)
-  }
-
-  override def evalRelationOpen(r: Relation, adorn: Adornment)(using Fixed): RV = {
-    val snapshotPrefix = demandEffect.currentPrefix
-    val snapshotPattern = demandEffect.currentPattern
-    demandEffect.enterRelation(r, adorn)
-    val returnValue = super.evalRelationOpen(r, adorn)
-    demandEffect.currentPrefix = snapshotPrefix
-    demandEffect.currentPattern = snapshotPattern
-    returnValue
   }
 }
